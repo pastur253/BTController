@@ -1,7 +1,9 @@
 package com.bluetoothcontroller.app.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -89,8 +91,12 @@ fun UpdateDialog(
                             currentVersion = currentVersion,
                             onDownload = { onDownload(state.releaseInfo) },
                             onOpenGitHub = {
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(state.releaseInfo.htmlUrl))
-                                context.startActivity(browserIntent)
+                                try {
+                                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(state.releaseInfo.htmlUrl))
+                                    context.startActivity(browserIntent)
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(context, "Не найден браузер для открытия ссылки", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onDismiss = { onDismiss(false) },
                             onIgnore = { onDismiss(true) }

@@ -32,7 +32,8 @@ class BluetoothWidgetProvider : AppWidgetProvider() {
         fun updateAppWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetId: Int
+            appWidgetId: Int,
+            notifyData: Boolean = true
         ) {
             val remoteViews = RemoteViews(context.packageName, R.layout.widget_layout)
 
@@ -82,7 +83,9 @@ class BluetoothWidgetProvider : AppWidgetProvider() {
             remoteViews.setPendingIntentTemplate(R.id.widget_device_list, togglePendingIntent)
 
             appWidgetManager.updateAppWidget(appWidgetId, remoteViews)
-            appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_device_list)
+            if (notifyData) {
+                appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_device_list)
+            }
         }
 
         fun updateAllWidgets(context: Context) {
@@ -92,7 +95,7 @@ class BluetoothWidgetProvider : AppWidgetProvider() {
             )
             if (widgetIds.isNotEmpty()) {
                 for (id in widgetIds) {
-                    updateAppWidget(context, appWidgetManager, id)
+                    updateAppWidget(context, appWidgetManager, id, notifyData = false)
                 }
                 appWidgetManager.notifyAppWidgetViewDataChanged(widgetIds, R.id.widget_device_list)
             }

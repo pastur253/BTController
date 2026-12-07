@@ -1,7 +1,10 @@
 package com.bluetoothcontroller.app.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -140,10 +143,7 @@ fun AboutDialog(
                         LinkItem(
                             label = "GitHub репозиторий",
                             value = githubUrl.removePrefix("https://"),
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(githubUrl))
-                                context.startActivity(intent)
-                            }
+                            onClick = { openUrlSafely(context, githubUrl) }
                         )
 
                         HorizontalDivider(
@@ -161,25 +161,13 @@ fun AboutDialog(
                         LinkItem(
                             label = "GitHub Issues",
                             value = "Сообщить об ошибке",
-                            onClick = {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("$githubUrl/issues/new?template=bug_report.md")
-                                )
-                                context.startActivity(intent)
-                            }
+                            onClick = { openUrlSafely(context, "$githubUrl/issues/new?template=bug_report.md") }
                         )
 
                         LinkItem(
                             label = "GitHub Issues",
                             value = "Предложить функцию",
-                            onClick = {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("$githubUrl/issues/new?template=feature_request.md")
-                                )
-                                context.startActivity(intent)
-                            }
+                            onClick = { openUrlSafely(context, "$githubUrl/issues/new?template=feature_request.md") }
                         )
                     }
                 }
@@ -365,5 +353,13 @@ private fun InfoItem(
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface
         )
+    }
+}
+
+private fun openUrlSafely(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "Не найден браузер для открытия ссылки", Toast.LENGTH_SHORT).show()
     }
 }
