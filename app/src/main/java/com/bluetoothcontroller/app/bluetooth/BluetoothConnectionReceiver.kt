@@ -6,6 +6,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.bluetoothcontroller.app.data.WidgetPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class BluetoothConnectionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -19,7 +24,7 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
         }
         val address = device?.address
 
-        when (intent.action) {
+        val refreshJob = when (intent.action) {
             BluetoothDevice.ACTION_ACL_DISCONNECTED,
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
                 address?.let { btController.clearTransitionState(it) }
@@ -29,7 +34,7 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
             "android.bluetooth.device.action.ALIAS_CHANGED" -> {
                 val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)
                 if (!address.isNullOrBlank() && !extraName.isNullOrBlank()) {
-                    com.bluetoothcontroller.app.data.WidgetPreferences(context).saveDeviceName(address, extraName)
+                    WidgetPreferences(context).saveDeviceName(address, extraName)
                 }
                 btController.refreshDevices()
             }
@@ -41,6 +46,20 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
             "android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED",
             Intent.ACTION_BOOT_COMPLETED -> {
                 btController.refreshDevices()
+            }
+            else -> null
+        }
+
+        if (refreshJob != null) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    withTimeoutOrNull(8_000L) {
+                        refreshJob.join()
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
             }
         }
     }

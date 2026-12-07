@@ -31,8 +31,9 @@ class UpdateDownloader(private val context: Context) {
             targetDir.mkdirs()
         }
 
-        // Clean name
-        val safeFileName = releaseInfo.apkFileName.ifBlank {
+        // Clean name (prevent path traversal from remote asset name)
+        val rawName = File(releaseInfo.apkFileName).name
+        val safeFileName = rawName.ifBlank {
             "BTController-${releaseInfo.versionName}.apk"
         }
         val targetFile = File(targetDir, safeFileName)
@@ -53,38 +54,47 @@ class UpdateDownloader(private val context: Context) {
             var currentUrl = releaseInfo.downloadUrl
             var redirectsCount = 0
             val maxRedirects = 10
+            var finalConnection: HttpURLConnection? = null
 
             // Follow HTTP redirects manually (Github Release Assets redirect to S3/Azure with 302)
             while (redirectsCount < maxRedirects) {
                 val url = URL(currentUrl)
-                connection = (url.openConnection() as HttpURLConnection).apply {
+                if (!url.protocol.equals("https", ignoreCase = true)) {
+                    throw IllegalStateException("Разрешена загрузка только по HTTPS")
+                }
+                val conn = (url.openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     connectTimeout = 15_000
                     readTimeout = 30_000
                     setRequestProperty("User-Agent", "BTController-Android")
                 }
+                connection = conn
 
-                val status = connection.responseCode
+                val status = conn.responseCode
                 if (status == HttpURLConnection.HTTP_MOVED_TEMP ||
                     status == HttpURLConnection.HTTP_MOVED_PERM ||
                     status == HttpURLConnection.HTTP_SEE_OTHER ||
                     status == 307 || status == 308
                 ) {
-                    val newUrl = connection.getHeaderField("Location")
-                    connection.disconnect()
+                    val newUrl = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    connection = null
                     if (newUrl.isNullOrEmpty()) {
                         throw IllegalStateException("Редирект без заголовка Location")
                     }
                     currentUrl = newUrl
                     redirectsCount++
                 } else if (status == HttpURLConnection.HTTP_OK) {
+                    finalConnection = conn
                     break
                 } else {
                     throw IllegalStateException("Ошибка сервера: HTTP $status")
                 }
             }
 
-            val finalConnection = connection ?: throw IllegalStateException("Не удалось установить соединение")
+            if (finalConnection == null) {
+                throw IllegalStateException("Слишком много перенаправлений при загрузке")
+            }
             val totalBytes = if (releaseInfo.apkSize > 0) {
                 releaseInfo.apkSize
             } else {

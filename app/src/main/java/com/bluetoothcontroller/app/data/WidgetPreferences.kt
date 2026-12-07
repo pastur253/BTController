@@ -45,7 +45,6 @@ class WidgetPreferences(context: Context) {
         val current = getWidgetDeviceAddresses().toMutableList()
         current.remove(address)
         saveWidgetDeviceAddresses(current)
-        prefs.edit().remove(KEY_NAME_PREFIX + address).apply()
     }
 
     fun moveUp(address: String): Boolean {

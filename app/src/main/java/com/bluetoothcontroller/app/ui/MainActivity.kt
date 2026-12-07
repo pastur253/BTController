@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         setContent {
             BTControllerTheme {
@@ -79,6 +81,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.updatePermissionsState()
+        viewModel.updateInstallPermissionState()
         viewModel.refresh()
     }
 }
@@ -98,6 +101,7 @@ fun MainScreen(
     val discoveredDevices by viewModel.discoveredDevices.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val isAutoCheckEnabled by viewModel.isAutoCheckEnabled.collectAsState()
+    val canInstallPackages by viewModel.canInstallPackages.collectAsState()
 
     var showAboutDialog by remember { mutableStateOf(false) }
 
@@ -106,7 +110,7 @@ fun MainScreen(
     val installPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
-        // Returned from system settings for unknown app install permission
+        viewModel.updateInstallPermissionState()
     }
 
     var localWidgetDevices by remember { mutableStateOf(widgetDevices) }
@@ -391,7 +395,7 @@ fun MainScreen(
     UpdateDialog(
         state = updateState,
         currentVersion = viewModel.currentVersionName,
-        canInstallPackages = viewModel.canRequestPackageInstalls(),
+        canInstallPackages = canInstallPackages,
         onDownload = { releaseInfo -> viewModel.startUpdateDownload(releaseInfo) },
         onCancelDownload = { viewModel.cancelUpdateDownload() },
         onInstall = { file ->

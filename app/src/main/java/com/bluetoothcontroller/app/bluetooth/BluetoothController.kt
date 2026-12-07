@@ -22,15 +22,18 @@ import com.bluetoothcontroller.app.data.WidgetPreferences
 import com.bluetoothcontroller.app.widget.BluetoothWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 @SuppressLint("MissingPermission")
 class BluetoothController(private val context: Context) {
@@ -50,7 +53,7 @@ class BluetoothController(private val context: Context) {
     private var hidProxy: BluetoothProfile? = null
 
     // Active GATT connections for BLE devices
-    private val gattMap = mutableMapOf<String, BluetoothGatt>()
+    private val gattMap = ConcurrentHashMap<String, BluetoothGatt>()
 
     // In-flight connecting & disconnecting addresses
     private val _connectingAddresses = MutableStateFlow<Set<String>>(emptySet())
@@ -86,7 +89,7 @@ class BluetoothController(private val context: Context) {
             when (profile) {
                 BluetoothProfile.A2DP -> a2dpProxy = proxy
                 BluetoothProfile.HEADSET -> headsetProxy = proxy
-                4 -> hidProxy = proxy // BluetoothProfile.HID_HOST
+                PROFILE_HID_HOST -> hidProxy = proxy
             }
             refreshDevices()
         }
@@ -95,7 +98,7 @@ class BluetoothController(private val context: Context) {
             when (profile) {
                 BluetoothProfile.A2DP -> a2dpProxy = null
                 BluetoothProfile.HEADSET -> headsetProxy = null
-                4 -> hidProxy = null
+                PROFILE_HID_HOST -> hidProxy = null
             }
             refreshDevices()
         }
@@ -161,9 +164,15 @@ class BluetoothController(private val context: Context) {
     fun initProfiles() {
         if (!hasPermissions() || bluetoothAdapter == null) return
         try {
-            bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
-            bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET)
-            bluetoothAdapter.getProfileProxy(context, profileListener, 4) // HID_HOST
+            if (a2dpProxy == null) {
+                bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+            }
+            if (headsetProxy == null) {
+                bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET)
+            }
+            if (hidProxy == null) {
+                bluetoothAdapter.getProfileProxy(context, profileListener, PROFILE_HID_HOST)
+            }
         } catch (e: Exception) {
             Log.e(tag, "Failed to get profile proxies", e)
         }
@@ -267,12 +276,11 @@ class BluetoothController(private val context: Context) {
                 deviceType = deviceType
             )
         }
-        _widgetDevices.value = list
         return list
     }
 
-    fun refreshDevices() {
-        scope.launch {
+    fun refreshDevices(): Job {
+        return scope.launch {
             refreshMutex.withLock {
                 _isBluetoothEnabled.value = bluetoothAdapter?.isEnabled == true
                 if (!hasPermissions() || bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
@@ -391,6 +399,9 @@ class BluetoothController(private val context: Context) {
     }
 
     fun toggleConnection(address: String) {
+        if (_connectingAddresses.value.contains(address) || _disconnectingAddresses.value.contains(address)) {
+            return
+        }
         val device = bluetoothAdapter?.getRemoteDevice(address) ?: return
         val currentlyConnected = isDeviceConnected(device)
         if (currentlyConnected) {
@@ -401,6 +412,7 @@ class BluetoothController(private val context: Context) {
     }
 
     fun connectDevice(address: String) {
+        if (_connectingAddresses.value.contains(address)) return
         val device = bluetoothAdapter?.getRemoteDevice(address) ?: return
         if (!hasPermissions()) return
 
@@ -464,7 +476,7 @@ class BluetoothController(private val context: Context) {
             // Connect GATT fallback
             if (!success) {
                 try {
-                    val gatt = device.connectGatt(context, false, object : BluetoothGattCallback() {
+                    val gattCallback = object : BluetoothGattCallback() {
                         override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
                             super.onConnectionStateChange(gatt, status, newState)
                             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -473,8 +485,11 @@ class BluetoothController(private val context: Context) {
                             }
                             refreshDevices()
                         }
-                    })
-                    gattMap[address] = gatt
+                    }
+                    val gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+                    if (gatt != null) {
+                        gattMap[address] = gatt
+                    }
                 } catch (e: Exception) {
                     Log.d(tag, "GATT connect failed: ${e.message}")
                 }
@@ -495,6 +510,7 @@ class BluetoothController(private val context: Context) {
     }
 
     fun disconnectDevice(address: String) {
+        if (_disconnectingAddresses.value.contains(address)) return
         val device = bluetoothAdapter?.getRemoteDevice(address) ?: return
         if (!hasPermissions()) return
 
@@ -668,12 +684,13 @@ class BluetoothController(private val context: Context) {
         val bondedAddresses = bluetoothAdapter?.bondedDevices?.map { it.address } ?: emptyList()
         if (bondedAddresses.contains(address)) return
 
-        val currentList = _discoveredDevices.value.toMutableList()
-        if (currentList.none { it.address == address }) {
-            val name = getDeviceDisplayName(device).takeIf { it != address }
-                ?: "Новое устройство (${address.takeLast(5)})"
-            currentList.add(
-                BluetoothDeviceModel(
+        _discoveredDevices.update { currentList ->
+            if (currentList.any { it.address == address }) {
+                currentList
+            } else {
+                val name = getDeviceDisplayName(device).takeIf { it != address }
+                    ?: "Новое устройство (${address.takeLast(5)})"
+                currentList + BluetoothDeviceModel(
                     address = address,
                     name = name,
                     isConnected = false,
@@ -682,8 +699,7 @@ class BluetoothController(private val context: Context) {
                     isInWidget = widgetPrefs.isDeviceInWidget(address),
                     deviceType = resolveDeviceType(device)
                 )
-            )
-            _discoveredDevices.value = currentList
+            }
         }
     }
 
@@ -713,9 +729,18 @@ class BluetoothController(private val context: Context) {
         if (hasPermissions() && bluetoothAdapter?.isDiscovering == true) {
             bluetoothAdapter.cancelDiscovery()
         }
-        a2dpProxy?.let { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.A2DP, it) }
-        headsetProxy?.let { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.HEADSET, it) }
-        hidProxy?.let { bluetoothAdapter?.closeProfileProxy(4, it) }
+        a2dpProxy?.let {
+            bluetoothAdapter?.closeProfileProxy(BluetoothProfile.A2DP, it)
+            a2dpProxy = null
+        }
+        headsetProxy?.let {
+            bluetoothAdapter?.closeProfileProxy(BluetoothProfile.HEADSET, it)
+            headsetProxy = null
+        }
+        hidProxy?.let {
+            bluetoothAdapter?.closeProfileProxy(PROFILE_HID_HOST, it)
+            hidProxy = null
+        }
         gattMap.values.forEach {
             try {
                 it.close()
@@ -725,6 +750,8 @@ class BluetoothController(private val context: Context) {
     }
 
     companion object {
+        private const val PROFILE_HID_HOST = 4 // BluetoothProfile.HID_HOST (@SystemApi)
+
         @Volatile
         private var instance: BluetoothController? = null
 

@@ -4,6 +4,32 @@
 
 ---
 
+## [1.1.4] - 2026-12-07
+
+### Исправлено (Android)
+- **Жизненный цикл `BluetoothController` и прокси профилей**:
+  - Убран преждевременный вызов `cleanup()` из `MainViewModel.onCleared()`, ломавший общий singleton для виджета и системного `BroadcastReceiver` после закрытия `MainActivity`.
+  - Добавлена повторная инициализация прокси профилей (`A2DP`, `HEADSET`, `HID_HOST`) сразу после выдачи разрешений Bluetooth.
+  - В `cleanup()` добавлен сброс ссылок на прокси профилей (`a2dpProxy`, `headsetProxy`, `hidProxy`).
+- **Потокобезопасность и фоновая работа**:
+  - Коллекция `gattMap` переведена на `ConcurrentHashMap`; в fallback-подключении GATT указан `BluetoothDevice.TRANSPORT_LE` и добавлена проверка результата `connectGatt` на `null`.
+  - Добавлена защита от повторных одновременных операций подключения/отключения (`connectingAddresses` / `disconnectingAddresses`).
+  - Обновление `_discoveredDevices` переведено на потокобезопасный `MutableStateFlow.update`, а `getWidgetDevicesSnapshot()` больше не мутирует `_widgetDevices` вне `refreshMutex`.
+  - В `BluetoothConnectionReceiver` и `WidgetActionReceiver` добавлен `goAsync()` для надёжного завершения обновления состояния и виджета в фоне.
+  - Устранено двойное обновление виджетов из `MainViewModel`, `WidgetActionReceiver` и `BluetoothWidgetProvider`.
+  - Сохраняются кэшированные имена устройств в `WidgetPreferences` при удалении устройства из виджета.
+- **Автообновление и безопасность**:
+  - В `UpdateDownloader` добавлена санитизация имени скачиваемого APK-файла (`File(name).name`), проверка протокола `HTTPS` на основном URL и редиректах, а также корректная ошибка при превышении лимита редиректов.
+  - Состояние разрешения на установку из неизвестных источников (`canInstallPackages`) теперь реактивно обновляется в `MainViewModel` при возврате из системных настроек.
+- **UI и стабильность**:
+  - Включён `enableEdgeToEdge()` в `MainActivity` для корректного отображения на Android 15 (`targetSdk 35`).
+  - В `AboutDialog` и `UpdateDialog` добавлена безопасная обработка открытия внешних ссылок при отсутствии браузера на устройстве.
+
+### Изменено
+- Синхронизированы версии Android (`versionCode 7`, `versionName 1.1.4`) и Windows (`1.1.4.0`) для единого релиза `v1.1.4`.
+
+---
+
 ## [1.1.1] - 2026-11-25
 
 ### Добавлено
