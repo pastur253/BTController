@@ -16,11 +16,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.InputStream
 import java.io.OutputStream
 import java.lang.reflect.Constructor
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AirPodsL2capTransport {
     private val tag = "AirPodsL2capTransport"
@@ -132,11 +132,26 @@ class AirPodsL2capTransport {
             val errors = mutableListOf<String>()
 
             val strategies: List<Pair<String, () -> BluetoothSocket?>> = listOf(
-                "createL2capSocket" to { createViaMethod(device, "createL2capSocket") },
-                "createInsecureL2capSocket" to { createViaMethod(device, "createInsecureL2capSocket") },
-                "ctor(auth=true,uuid=null)" to { createViaCtor(device, auth = true, encrypt = true, uuid = null) },
-                "ctor(auth=false,uuid=null)" to { createViaCtor(device, auth = false, encrypt = false, uuid = null) },
-                "ctor(auth=true,uuid=AAP)" to { createViaCtor(device, auth = true, encrypt = true, uuid = ParcelUuid(AirPodsAapPackets.AAP_UUID)) }
+                "createL2capSocket" to {
+                    try {
+                        createViaMethod(device, "createL2capSocket")
+                    } catch (_: NoSuchMethodException) {
+                        createViaCtor(device, auth = true, encrypt = true, uuid = null)
+                    }
+                },
+                "createInsecureL2capSocket" to {
+                    try {
+                        createViaMethod(device, "createInsecureL2capSocket")
+                    } catch (_: NoSuchMethodException) {
+                        createViaCtor(device, auth = false, encrypt = false, uuid = null)
+                    }
+                },
+                "ctor(auth=true,uuid=AAP)" to {
+                    createViaCtor(device, auth = true, encrypt = true, uuid = ParcelUuid(AirPodsAapPackets.AAP_UUID))
+                },
+                "ctor(auth=false,uuid=AAP)" to {
+                    createViaCtor(device, auth = false, encrypt = false, uuid = ParcelUuid(AirPodsAapPackets.AAP_UUID))
+                }
             )
 
             var sawBlockedSignature = false
@@ -147,40 +162,30 @@ class AirPodsL2capTransport {
                 } catch (t: Throwable) {
                     val unwrapped = t.cause ?: t
                     val msg = unwrapped.message ?: unwrapped.javaClass.simpleName
-                    Log.d(tag, "L2CAP strategy [$name] creation failed: $msg")
+                    Log.w(tag, "L2CAP strategy [$name] creation failed: $msg")
                     if (isBlockedError(unwrapped)) sawBlockedSignature = true
                     errors.add("$name:create($msg)")
                     continue
                 }
 
                 if (socket == null) {
+                    Log.w(tag, "L2CAP strategy [$name] returned null socket")
                     errors.add("$name:null")
                     continue
                 }
 
-                val connected = try {
-                    withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
-                        socket.connect()
-                        true
-                    } ?: false
-                } catch (t: Throwable) {
-                    val msg = t.message ?: t.javaClass.simpleName
-                    Log.d(tag, "L2CAP strategy [$name] connect failed: $msg")
-                    if (isBlockedError(t)) sawBlockedSignature = true
-                    errors.add("$name:conn($msg)")
-                    try {
-                        socket.close()
-                    } catch (_: Throwable) {
-                    }
-                    continue
-                }
-
+                val (connected, connectError) = connectSocketWithTimeout(socket, CONNECT_TIMEOUT_MS)
                 if (!connected) {
-                    errors.add("$name:timeout")
-                    try {
-                        socket.close()
-                    } catch (_: Throwable) {
+                    val msg = connectError ?: "failed"
+                    Log.w(tag, "L2CAP strategy [$name] connect failed: $msg")
+                    if (msg.contains("timeout") || msg.contains("permission") ||
+                        msg.contains("read failed") || msg.contains("connection refused") ||
+                        msg.contains("socket might closed") || msg.contains("invalid") ||
+                        msg.contains("psm") || msg.contains("not allowed") || msg.contains("l2cap")
+                    ) {
+                        sawBlockedSignature = true
                     }
+                    errors.add("$name:$msg")
                     continue
                 }
 
@@ -204,22 +209,56 @@ class AirPodsL2capTransport {
                     } catch (_: Throwable) {
                     }
                     val msg = t.message ?: t.javaClass.simpleName
+                    Log.w(tag, "L2CAP strategy [$name] handshake failed: $msg")
                     errors.add("$name:handshake($msg)")
                     continue
                 }
             }
 
-            val summary = errors.take(3).joinToString(" | ")
+            val summary = errors.joinToString(" | ")
             val errorType = if (sawBlockedSignature || errors.isNotEmpty()) {
                 NoiseControlError.L2CAP_BLOCKED_BY_OS
             } else {
                 NoiseControlError.CONNECTION_FAILED
             }
+            Log.w(tag, "All L2CAP strategies failed: $summary")
             ConnectResult.Failed(
                 error = errorType,
                 detail = summary.ifBlank { "Classic L2CAP PSM 0x1001 недоступен" }
             )
         }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectSocketWithTimeout(
+        socket: BluetoothSocket,
+        timeoutMs: Long
+    ): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
+        val timedOut = AtomicBoolean(false)
+        val watchdog = scope.launch {
+            delay(timeoutMs)
+            timedOut.set(true)
+            try {
+                socket.close()
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            socket.connect()
+            true to null
+        } catch (t: Throwable) {
+            try {
+                socket.close()
+            } catch (_: Throwable) {
+            }
+            if (timedOut.get()) {
+                false to "timeout(${timeoutMs}ms)"
+            } else {
+                false to (t.message ?: t.javaClass.simpleName)
+            }
+        } finally {
+            watchdog.cancel()
+        }
+    }
 
     private suspend fun performHandshake(output: OutputStream, model: HeadphoneModel) {
         output.write(AirPodsAapPackets.HANDSHAKE)
@@ -285,7 +324,7 @@ class AirPodsL2capTransport {
 
     companion object {
         private const val TYPE_L2CAP = 3 // BluetoothSocket.TYPE_L2CAP
-        private const val CONNECT_TIMEOUT_MS = 4_000L
+        private const val CONNECT_TIMEOUT_MS = 2_500L
         private const val IDLE_TIMEOUT_MS = 25_000L
     }
 }

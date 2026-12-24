@@ -286,10 +286,10 @@ fun NoiseControlWidgetConfigCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Цель: $selectedName · Найдено моделей: ${supportedDevices.size}",
+                    text = "Цель: $selectedName · Моделей: ${supportedDevices.size}",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

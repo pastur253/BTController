@@ -202,8 +202,26 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
                 }
             } ?: continue
 
-            try {
+            val watchdog = scope.launch {
+                delay(CONNECT_TIMEOUT_MS)
+                try {
+                    socket.close()
+                } catch (_: Throwable) {
+                }
+            }
+            val connected = try {
                 socket.connect()
+                true
+            } catch (_: Throwable) {
+                try {
+                    socket.close()
+                } catch (_: Throwable) {
+                }
+                false
+            } finally {
+                watchdog.cancel()
+            }
+            if (connected) {
                 return@withContext Session(
                     address = device.address,
                     socket = socket,
@@ -211,11 +229,6 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
                     output = socket.outputStream,
                     isV2 = isV2
                 )
-            } catch (_: Throwable) {
-                try {
-                    socket.close()
-                } catch (_: Throwable) {
-                }
             }
         }
         null
@@ -286,6 +299,7 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
     }
 
     companion object {
+        private const val CONNECT_TIMEOUT_MS = 4_000L
         private const val READ_TIMEOUT_MS = 1_200L
         private const val IDLE_TIMEOUT_MS = 25_000L
     }

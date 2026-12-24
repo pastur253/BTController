@@ -181,19 +181,32 @@ class GalaxyBudsProtocolAdapter : HeadphoneProtocolAdapter {
                 }
             } ?: continue
 
-            try {
+            val watchdog = scope.launch {
+                delay(CONNECT_TIMEOUT_MS)
+                try {
+                    socket.close()
+                } catch (_: Throwable) {
+                }
+            }
+            val connected = try {
                 socket.connect()
+                true
+            } catch (_: Throwable) {
+                try {
+                    socket.close()
+                } catch (_: Throwable) {
+                }
+                false
+            } finally {
+                watchdog.cancel()
+            }
+            if (connected) {
                 return@withContext Session(
                     address = device.address,
                     socket = socket,
                     input = socket.inputStream,
                     output = socket.outputStream
                 )
-            } catch (_: Throwable) {
-                try {
-                    socket.close()
-                } catch (_: Throwable) {
-                }
             }
         }
         null
@@ -257,6 +270,7 @@ class GalaxyBudsProtocolAdapter : HeadphoneProtocolAdapter {
     }
 
     companion object {
+        private const val CONNECT_TIMEOUT_MS = 4_000L
         private const val READ_TIMEOUT_MS = 1_000L
         private const val IDLE_TIMEOUT_MS = 25_000L
     }

@@ -71,8 +71,11 @@ object AirPodsBleDetector {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun scanOnce(context: Context, timeoutMs: Long = 2200L): AirPodsBleInfo? {
-        if (!hasScanPermission(context)) return null
+    suspend fun scanOnce(context: Context, timeoutMs: Long = 3_000L): AirPodsBleInfo? {
+        if (!hasScanPermission(context)) {
+            Log.w(TAG, "Missing BLE scan permission")
+            return null
+        }
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             ?: return null
         val adapter = manager.adapter ?: return null
@@ -99,7 +102,13 @@ object AirPodsBleDetector {
                         if (resumed) return
                         val data = result.scanRecord?.getManufacturerSpecificData(APPLE_MANUFACTURER_ID)
                             ?: return
-                        val info = parseAppleManufacturerData(data) ?: return
+                        val prefixHex = data.take(5).joinToString(" ") { "%02X".format(it) }
+                        val info = parseAppleManufacturerData(data)
+                        if (info == null) {
+                            Log.d(TAG, "Apple 0x004C packet ignored (len=${data.size}, prefix=$prefixHex)")
+                            return
+                        }
+                        Log.i(TAG, "Detected ${info.model.displayName} via BLE (len=${data.size}, prefix=$prefixHex, battery=${info.battery.formatShort()})")
                         resumed = true
                         try {
                             scanner.stopScan(this)
