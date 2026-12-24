@@ -1,7 +1,9 @@
 package com.bluetoothcontroller.app
 
 import android.app.Application
+import android.os.Build
 import android.util.Log
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.lang.reflect.Method
 
 class BTApplication : Application() {
@@ -12,6 +14,15 @@ class BTApplication : Application() {
     }
 
     private fun bypassHiddenApiRestrictions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                HiddenApiBypass.addHiddenApiExemptions("L")
+                Log.d("BTApplication", "HiddenApiBypass exemptions applied successfully")
+                return
+            } catch (t: Throwable) {
+                Log.d("BTApplication", "HiddenApiBypass failed, trying reflection fallback: ${t.message}")
+            }
+        }
         try {
             val forName = Class::class.java.getDeclaredMethod("forName", String::class.java)
             val getDeclaredMethod = Class::class.java.getDeclaredMethod(

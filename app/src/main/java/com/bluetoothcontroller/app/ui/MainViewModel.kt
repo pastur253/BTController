@@ -5,6 +5,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.bluetoothcontroller.app.bluetooth.BluetoothController
 import com.bluetoothcontroller.app.data.BluetoothDeviceModel
+import com.bluetoothcontroller.app.noisecontrol.NoiseControlManager
+import com.bluetoothcontroller.app.noisecontrol.model.HeadphoneModel
+import com.bluetoothcontroller.app.noisecontrol.model.NoiseControlMode
+import com.bluetoothcontroller.app.noisecontrol.model.NoiseControlState
 import com.bluetoothcontroller.app.update.ReleaseInfo
 import com.bluetoothcontroller.app.update.UpdateInstaller
 import com.bluetoothcontroller.app.update.UpdateManager
@@ -17,6 +21,7 @@ import java.io.File
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val btController = BluetoothController.getInstance(application)
+    private val noiseControlManager = NoiseControlManager.getInstance(application)
     private val updateManager = UpdateManager.getInstance(application)
 
     private val _hasPermissions = MutableStateFlow(btController.hasPermissions())
@@ -30,6 +35,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val discoveredDevices: StateFlow<List<BluetoothDeviceModel>> = btController.discoveredDevices
     val isScanning: StateFlow<Boolean> = btController.isScanning
     val isBluetoothEnabled: StateFlow<Boolean> = btController.isBluetoothEnabled
+
+    // Noise control states and widget target
+    val noiseControlStates: StateFlow<Map<String, NoiseControlState>> = noiseControlManager.states
+    val noiseWidgetTargetAddress: StateFlow<String?> = noiseControlManager.widgetTargetAddress
 
     // Auto-update states and operations
     val updateState: StateFlow<UpdateState> = updateManager.updateState
@@ -51,6 +60,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         btController.refreshDevices()
+        noiseControlManager.refreshDevices(syncConnected = true)
+    }
+
+    fun setNoiseControlMode(address: String, mode: NoiseControlMode) {
+        noiseControlManager.setMode(address, mode)
+    }
+
+    fun syncNoiseControl(address: String) {
+        noiseControlManager.syncDevice(address)
+    }
+
+    fun setManualHeadphoneModel(address: String, model: HeadphoneModel?) {
+        noiseControlManager.setManualModel(address, model)
+    }
+
+    fun setNoiseWidgetTarget(address: String?) {
+        noiseControlManager.setWidgetTargetAddress(address)
     }
 
     fun toggleWidgetDevice(device: BluetoothDeviceModel) {

@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import com.bluetoothcontroller.app.data.BluetoothDeviceModel
 import com.bluetoothcontroller.app.data.DeviceType
 import com.bluetoothcontroller.app.data.WidgetPreferences
+import com.bluetoothcontroller.app.noisecontrol.NoiseControlManager
 import com.bluetoothcontroller.app.widget.BluetoothWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -360,6 +361,11 @@ class BluetoothController(private val context: Context) {
                 BluetoothWidgetProvider.updateAllWidgets(context)
             } catch (e: Exception) {
                 Log.e(tag, "Error updating widgets from refreshDevices", e)
+            }
+            try {
+                NoiseControlManager.getInstance(context).refreshDevices(syncConnected = false)
+            } catch (e: Exception) {
+                Log.e(tag, "Error refreshing noise control states", e)
             }
         }
     }

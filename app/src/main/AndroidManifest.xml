@@ -85,6 +85,30 @@
             </intent-filter>
         </receiver>
 
+        <!-- Noise Control AppWidget Provider -->
+        <receiver
+            android:name=".widget.NoiseControlWidgetProvider"
+            android:exported="true"
+            android:label="@string/noise_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/noise_control_widget_info" />
+        </receiver>
+
+        <!-- Receiver for Noise Control Widget Actions -->
+        <receiver
+            android:name=".widget.NoiseControlWidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.bluetoothcontroller.app.ACTION_SET_NOISE_MODE" />
+                <action android:name="com.bluetoothcontroller.app.ACTION_REFRESH_NOISE_WIDGET" />
+                <action android:name="com.bluetoothcontroller.app.ACTION_CONNECT_NOISE_DEVICE" />
+            </intent-filter>
+        </receiver>
+
         <!-- System Bluetooth Events Receiver -->
         <receiver
             android:name=".bluetooth.BluetoothConnectionReceiver"

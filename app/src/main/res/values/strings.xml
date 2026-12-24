@@ -11,4 +11,13 @@
     <string name="status_disconnected">Отключено</string>
     <string name="status_connecting">Подключение...</string>
     <string name="status_disconnecting">Отключение...</string>
+    <string name="noise_widget_name">Режимы наушников</string>
+    <string name="noise_widget_description">Быстрое переключение шумоподавления, прозрачности и адаптивного режима</string>
+    <string name="noise_mode_off">Выкл</string>
+    <string name="noise_mode_anc">Шумодав</string>
+    <string name="noise_mode_transparency">Прозрачн.</string>
+    <string name="noise_mode_adaptive">Адаптив</string>
+    <string name="noise_widget_no_device">Нет поддерживаемых наушников.\nНажмите, чтобы выбрать модель в приложении.</string>
+    <string name="noise_widget_disconnected">Наушники не подключены</string>
+    <string name="noise_widget_l2cap_blocked">L2CAP 0x1001 заблокирован ОС (нужна поддержка прошивки или root)</string>
 </resources>

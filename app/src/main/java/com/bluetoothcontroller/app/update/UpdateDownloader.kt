@@ -238,7 +238,8 @@ class UpdateDownloader(private val context: Context) {
             } else {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
-            } ?: return false
+            }
+            if (archiveInfo == null) return false
 
             if (archiveInfo.packageName != context.packageName) {
                 Log.w(TAG, "APK package name mismatch: ${archiveInfo.packageName}")

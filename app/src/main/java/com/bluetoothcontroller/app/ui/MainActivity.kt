@@ -39,6 +39,8 @@ import androidx.compose.ui.zIndex
 import com.bluetoothcontroller.app.R
 import com.bluetoothcontroller.app.data.BluetoothDeviceModel
 import com.bluetoothcontroller.app.data.DeviceType
+import com.bluetoothcontroller.app.noisecontrol.model.NoiseControlMode
+import com.bluetoothcontroller.app.noisecontrol.model.NoiseControlState
 import com.bluetoothcontroller.app.ui.theme.*
 import com.bluetoothcontroller.app.update.UpdateInstaller
 import com.bluetoothcontroller.app.update.UpdateState
@@ -99,11 +101,14 @@ fun MainScreen(
     val widgetDevices by viewModel.widgetDevices.collectAsState()
     val pairedDevices by viewModel.pairedDevices.collectAsState()
     val discoveredDevices by viewModel.discoveredDevices.collectAsState()
+    val noiseControlStates by viewModel.noiseControlStates.collectAsState()
+    val noiseWidgetTargetAddress by viewModel.noiseWidgetTargetAddress.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val isAutoCheckEnabled by viewModel.isAutoCheckEnabled.collectAsState()
     val canInstallPackages by viewModel.canInstallPackages.collectAsState()
 
     var showAboutDialog by remember { mutableStateOf(false) }
+    var modelPickerDevice by remember { mutableStateOf<BluetoothDeviceModel?>(null) }
 
     val context = LocalContext.current
 
@@ -303,6 +308,10 @@ fun MainScreen(
                         onDragCancel = onDragCancel,
                         onToggleConnection = { viewModel.toggleConnection(device.address) },
                         onToggleWidget = { viewModel.removeWidgetDevice(device.address) },
+                        noiseState = noiseControlStates[device.address],
+                        onSelectNoiseMode = { mode -> viewModel.setNoiseControlMode(device.address, mode) },
+                        onSyncNoise = { viewModel.syncNoiseControl(device.address) },
+                        onOpenModelPicker = { modelPickerDevice = device },
                         modifier = Modifier
                             .animateItem()
                             .zIndex(if (isDragging) 10f else 1f)
@@ -311,6 +320,21 @@ fun MainScreen(
                                 scaleX = if (isDragging) 1.03f else 1f
                                 scaleY = if (isDragging) 1.03f else 1f
                             }
+                    )
+                }
+            }
+
+            // SECTION 1.5: NOISE CONTROL WIDGET CONFIG
+            if (hasPermissions && (localWidgetDevices.isNotEmpty() || pairedDevices.isNotEmpty())) {
+                item {
+                    val allKnownDevices = remember(localWidgetDevices, pairedDevices) {
+                        (localWidgetDevices + pairedDevices).distinctBy { it.address }
+                    }
+                    NoiseControlWidgetConfigCard(
+                        allDevices = allKnownDevices,
+                        states = noiseControlStates,
+                        targetAddress = noiseWidgetTargetAddress,
+                        onSelectTarget = { viewModel.setNoiseWidgetTarget(it) }
                     )
                 }
             }
@@ -343,7 +367,11 @@ fun MainScreen(
                         device = device,
                         isWidgetDevice = false,
                         onToggleConnection = { viewModel.toggleConnection(device.address) },
-                        onToggleWidget = { viewModel.addWidgetDevice(device.address, device.name) }
+                        onToggleWidget = { viewModel.addWidgetDevice(device.address, device.name) },
+                        noiseState = noiseControlStates[device.address],
+                        onSelectNoiseMode = { mode -> viewModel.setNoiseControlMode(device.address, mode) },
+                        onSyncNoise = { viewModel.syncNoiseControl(device.address) },
+                        onOpenModelPicker = { modelPickerDevice = device }
                     )
                 }
             }
@@ -376,6 +404,18 @@ fun MainScreen(
                 )
             }
         }
+    }
+
+    // Headphone model picker dialog
+    modelPickerDevice?.let { target ->
+        HeadphoneModelPickerDialog(
+            deviceName = target.name,
+            currentModel = noiseControlStates[target.address]?.model,
+            onSelectModel = { selectedModel ->
+                viewModel.setManualHeadphoneModel(target.address, selectedModel)
+            },
+            onDismiss = { modelPickerDevice = null }
+        )
     }
 
     // About dialog modal
@@ -554,7 +594,11 @@ fun DeviceCard(
     onDragEnd: (() -> Unit)? = null,
     onDragCancel: (() -> Unit)? = null,
     onToggleConnection: () -> Unit,
-    onToggleWidget: () -> Unit
+    onToggleWidget: () -> Unit,
+    noiseState: NoiseControlState? = null,
+    onSelectNoiseMode: ((NoiseControlMode) -> Unit)? = null,
+    onSyncNoise: (() -> Unit)? = null,
+    onOpenModelPicker: (() -> Unit)? = null
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -564,6 +608,7 @@ fun DeviceCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 8.dp else 2.dp)
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -746,6 +791,35 @@ fun DeviceCard(
                     modifier = Modifier.size(22.dp)
                 )
             }
+        }
+
+        // Inline noise control panel for connected supported headphones
+        if (device.isConnected && noiseState?.model != null && onSelectNoiseMode != null && onSyncNoise != null && onOpenModelPicker != null) {
+            DeviceNoiseControlPanel(
+                state = noiseState,
+                onSelectMode = onSelectNoiseMode,
+                onSync = onSyncNoise,
+                onOpenModelPicker = onOpenModelPicker
+            )
+        } else if (device.isConnected && device.deviceType == DeviceType.HEADPHONES && onOpenModelPicker != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = "Выбрать модель наушников (ANC)",
+                    fontSize = 11.sp,
+                    color = PrimaryBlue,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenModelPicker() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
         }
     }
 }
