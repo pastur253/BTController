@@ -68,4 +68,36 @@ class AirPodsAapPacketsTest {
             )
         )
     }
+
+    @Test
+    fun parsePackets_handlesConcatenatedModeAndBatteryAndLeadingNoise() {
+        val noise = byteArrayOf(0xAA.toByte(), 0xBB.toByte())
+        val modePacket = AirPodsAapPackets.buildSetListeningModePacket(NoiseControlMode.TRANSPARENCY)
+        val batteryPacket = byteArrayOf(
+            0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x04, 0x00,
+            0x02,
+            0x04, 0x00, 70, 0x01, 0x00,
+            0x02, 0x00, 75, 0x01, 0x00
+        )
+        val secondModePacket = AirPodsAapPackets.buildSetListeningModePacket(NoiseControlMode.ADAPTIVE)
+        val combined = noise + modePacket + batteryPacket + secondModePacket
+
+        val events = AirPodsAapPackets.parsePackets(combined)
+        assertEquals(3, events.size)
+        assertEquals(NoiseControlMode.TRANSPARENCY, events[0].mode)
+        assertEquals(70, events[1].battery?.left)
+        assertEquals(75, events[1].battery?.right)
+        assertEquals(NoiseControlMode.ADAPTIVE, events[2].mode)
+    }
+
+    @Test
+    fun parsePackets_respectsLengthParameter() {
+        val first = AirPodsAapPackets.buildSetListeningModePacket(NoiseControlMode.ANC)
+        val second = AirPodsAapPackets.buildSetListeningModePacket(NoiseControlMode.OFF)
+        val combined = first + second
+
+        val events = AirPodsAapPackets.parsePackets(combined, first.size)
+        assertEquals(1, events.size)
+        assertEquals(NoiseControlMode.ANC, events[0].mode)
+    }
 }

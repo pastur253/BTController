@@ -20,4 +20,6 @@
     <string name="noise_widget_no_device">Нет поддерживаемых наушников.\nНажмите, чтобы выбрать модель в приложении.</string>
     <string name="noise_widget_disconnected">Наушники не подключены</string>
     <string name="noise_widget_l2cap_blocked">L2CAP 0x1001 заблокирован ОС (нужна поддержка прошивки или root)</string>
+    <string name="noise_monitor_channel_name">Мониторинг наушников</string>
+    <string name="noise_monitor_channel_desc">Фоновое отслеживание переключений режимов шумоподавления с самих наушников</string>
 </resources>

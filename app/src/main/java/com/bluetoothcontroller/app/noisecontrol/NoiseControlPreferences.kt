@@ -53,11 +53,20 @@ class NoiseControlPreferences(context: Context) {
         prefs.edit().putString(KEY_LAST_MODE_PREFIX + address, mode.id).apply()
     }
 
+    fun isBackgroundMonitoringEnabled(): Boolean {
+        return prefs.getBoolean(KEY_BACKGROUND_MONITORING_ENABLED, true)
+    }
+
+    fun setBackgroundMonitoringEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BACKGROUND_MONITORING_ENABLED, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "bt_noise_control_prefs"
         private const val KEY_WIDGET_TARGET_ADDRESS = "noise_widget_target_address"
         private const val KEY_MANUAL_MODEL_PREFIX = "manual_model_"
         private const val KEY_DETECTED_MODEL_PREFIX = "detected_model_"
         private const val KEY_LAST_MODE_PREFIX = "last_mode_"
+        private const val KEY_BACKGROUND_MONITORING_ENABLED = "background_monitoring_enabled"
     }
 }

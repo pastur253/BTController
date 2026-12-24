@@ -10,6 +10,51 @@ data class SonyMdrFrame(
     val payload: ByteArray
 )
 
+class SonyMdrStreamParser {
+    private val accumulator = ByteArrayOutputStream()
+    private var inFrame = false
+
+    fun feed(bytes: ByteArray, length: Int = bytes.size): List<SonyMdrFrame> {
+        val safeLen = length.coerceIn(0, bytes.size)
+        val frames = mutableListOf<SonyMdrFrame>()
+
+        for (i in 0 until safeLen) {
+            val b = bytes[i]
+            if (b == SonyMdrPackets.START_BYTE) {
+                accumulator.reset()
+                accumulator.write(b.toInt() and 0xFF)
+                inFrame = true
+            } else if (inFrame) {
+                accumulator.write(b.toInt() and 0xFF)
+                if (accumulator.size() > MAX_FRAME_SIZE) {
+                    reset()
+                    continue
+                }
+                if (b == SonyMdrPackets.END_BYTE) {
+                    inFrame = false
+                    val raw = accumulator.toByteArray()
+                    accumulator.reset()
+                    val frame = SonyMdrPackets.parseFrame(raw)
+                    if (frame != null) {
+                        frames.add(frame)
+                    }
+                }
+            }
+        }
+
+        return frames
+    }
+
+    fun reset() {
+        accumulator.reset()
+        inFrame = false
+    }
+
+    companion object {
+        private const val MAX_FRAME_SIZE = 4096
+    }
+}
+
 object SonyMdrPackets {
     val UUID_MDR_V1: UUID = UUID.fromString("96cc203e-5068-46ad-b32d-e316f5e069ba")
     val UUID_MDR_V2: UUID = UUID.fromString("956c7b26-d49a-4ba8-b03f-b17d393cb6e2")

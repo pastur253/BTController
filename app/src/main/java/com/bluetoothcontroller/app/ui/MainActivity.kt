@@ -81,6 +81,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegroundChanged(true)
+    }
+
+    override fun onStop() {
+        viewModel.onAppForegroundChanged(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.updatePermissionsState()
@@ -104,6 +114,7 @@ fun MainScreen(
     val discoveredDevices by viewModel.discoveredDevices.collectAsState()
     val noiseControlStates by viewModel.noiseControlStates.collectAsState()
     val noiseWidgetTargetAddress by viewModel.noiseWidgetTargetAddress.collectAsState()
+    val backgroundMonitoringEnabled by viewModel.backgroundMonitoringEnabled.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val isAutoCheckEnabled by viewModel.isAutoCheckEnabled.collectAsState()
     val canInstallPackages by viewModel.canInstallPackages.collectAsState()
@@ -335,7 +346,9 @@ fun MainScreen(
                         allDevices = allKnownDevices,
                         states = noiseControlStates,
                         targetAddress = noiseWidgetTargetAddress,
-                        onSelectTarget = { viewModel.setNoiseWidgetTarget(it) }
+                        onSelectTarget = { viewModel.setNoiseWidgetTarget(it) },
+                        backgroundMonitoringEnabled = backgroundMonitoringEnabled,
+                        onToggleBackgroundMonitoring = { viewModel.setBackgroundMonitoringEnabled(it) }
                     )
                 }
             }

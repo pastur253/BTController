@@ -36,9 +36,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isScanning: StateFlow<Boolean> = btController.isScanning
     val isBluetoothEnabled: StateFlow<Boolean> = btController.isBluetoothEnabled
 
-    // Noise control states and widget target
+    // Noise control states, monitoring toggle, and widget target
     val noiseControlStates: StateFlow<Map<String, NoiseControlState>> = noiseControlManager.states
     val noiseWidgetTargetAddress: StateFlow<String?> = noiseControlManager.widgetTargetAddress
+    val backgroundMonitoringEnabled: StateFlow<Boolean> = noiseControlManager.backgroundMonitoringEnabled
 
     // Auto-update states and operations
     val updateState: StateFlow<UpdateState> = updateManager.updateState
@@ -77,6 +78,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNoiseWidgetTarget(address: String?) {
         noiseControlManager.setWidgetTargetAddress(address)
+    }
+
+    fun setBackgroundMonitoringEnabled(enabled: Boolean) {
+        noiseControlManager.setBackgroundMonitoringEnabled(enabled)
+    }
+
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        noiseControlManager.setAppInForeground(inForeground)
     }
 
     fun toggleWidgetDevice(device: BluetoothDeviceModel) {

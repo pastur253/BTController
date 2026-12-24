@@ -34,6 +34,7 @@ data class NoiseControlState(
     val currentMode: NoiseControlMode? = null,
     val pendingMode: NoiseControlMode? = null,
     val isBusy: Boolean = false,
+    val isMonitoring: Boolean = false,
     val battery: HeadphoneBatteryInfo? = null,
     val error: NoiseControlError = NoiseControlError.NONE,
     val errorDetail: String? = null,

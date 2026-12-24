@@ -22,6 +22,13 @@ sealed class ProtocolResult {
     ) : ProtocolResult()
 }
 
+data class HeadphoneEvent(
+    val address: String,
+    val mode: NoiseControlMode? = null,
+    val battery: HeadphoneBatteryInfo? = null,
+    val detectedModel: HeadphoneModel? = null
+)
+
 interface HeadphoneProtocolAdapter {
     val protocolId: String
 
@@ -41,6 +48,13 @@ interface HeadphoneProtocolAdapter {
         model: HeadphoneModel,
         mode: NoiseControlMode
     ): ProtocolResult
+
+    suspend fun monitorDevice(
+        device: BluetoothDevice,
+        model: HeadphoneModel,
+        onConnected: () -> Unit = {},
+        onEvent: (HeadphoneEvent) -> Unit
+    ): ProtocolResult.Failure
 
     fun closeSession(address: String)
 }

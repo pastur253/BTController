@@ -65,51 +65,72 @@ object AirPodsAapPackets {
     }
 
     fun parsePacket(data: ByteArray): AapParsedEvent? {
-        if (data.size >= 8 && startsWith(data, LISTENING_MODE_PREFIX)) {
-            val mode = byteToMode(data[7])
-            return if (mode != null) AapParsedEvent(mode = mode) else null
-        }
-
-        if (data.size >= 9 && startsWith(data, BATTERY_PREFIX)) {
-            val count = data[8].toInt() and 0xFF
-            var left: Int? = null
-            var right: Int? = null
-            var caseBattery: Int? = null
-            var single: Int? = null
-
-            for (i in 0 until count) {
-                val offset = 9 + i * 5
-                if (offset + 4 >= data.size) break
-                val type = data[offset].toInt() and 0xFF
-                val levelRaw = data[offset + 2].toInt() and 0xFF
-                val level = if (levelRaw in 0..100) levelRaw else null
-                when (type) {
-                    0x01 -> single = level
-                    0x02 -> right = level
-                    0x04 -> left = level
-                    0x08 -> caseBattery = level
-                }
-            }
-
-            if (left != null || right != null || caseBattery != null || single != null) {
-                return AapParsedEvent(
-                    battery = HeadphoneBatteryInfo(
-                        left = left,
-                        right = right,
-                        caseBattery = caseBattery,
-                        single = single
-                    )
-                )
-            }
-        }
-
-        return null
+        return parsePackets(data, data.size).firstOrNull()
     }
 
-    private fun startsWith(data: ByteArray, prefix: ByteArray): Boolean {
-        if (data.size < prefix.size) return false
+    fun parsePackets(data: ByteArray, length: Int = data.size): List<AapParsedEvent> {
+        val safeLen = length.coerceIn(0, data.size)
+        val events = mutableListOf<AapParsedEvent>()
+        var i = 0
+
+        while (i < safeLen) {
+            if (matchesAt(data, i, LISTENING_MODE_PREFIX, safeLen) && i + 7 < safeLen) {
+                val mode = byteToMode(data[i + 7])
+                if (mode != null) {
+                    events.add(AapParsedEvent(mode = mode))
+                }
+                i += 8
+                continue
+            }
+
+            if (matchesAt(data, i, BATTERY_PREFIX, safeLen) && i + 8 < safeLen) {
+                val count = data[i + 8].toInt() and 0xFF
+                var left: Int? = null
+                var right: Int? = null
+                var caseBattery: Int? = null
+                var single: Int? = null
+
+                for (entry in 0 until count) {
+                    val offset = i + 9 + entry * 5
+                    if (offset + 4 >= safeLen) break
+                    val type = data[offset].toInt() and 0xFF
+                    val levelRaw = data[offset + 2].toInt() and 0xFF
+                    val level = if (levelRaw in 0..100) levelRaw else null
+                    when (type) {
+                        0x01 -> single = level
+                        0x02 -> right = level
+                        0x04 -> left = level
+                        0x08 -> caseBattery = level
+                    }
+                }
+
+                if (left != null || right != null || caseBattery != null || single != null) {
+                    events.add(
+                        AapParsedEvent(
+                            battery = HeadphoneBatteryInfo(
+                                left = left,
+                                right = right,
+                                caseBattery = caseBattery,
+                                single = single
+                            )
+                        )
+                    )
+                }
+                val advance = 9 + count * 5
+                i += if (advance > 0) minOf(advance, safeLen - i) else 1
+                continue
+            }
+
+            i++
+        }
+
+        return events
+    }
+
+    private fun matchesAt(data: ByteArray, offset: Int, prefix: ByteArray, length: Int): Boolean {
+        if (offset < 0 || offset + prefix.size > length) return false
         for (i in prefix.indices) {
-            if (data[i] != prefix[i]) return false
+            if (data[offset + i] != prefix[i]) return false
         }
         return true
     }

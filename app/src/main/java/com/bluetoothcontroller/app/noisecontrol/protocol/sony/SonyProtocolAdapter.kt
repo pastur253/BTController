@@ -7,22 +7,31 @@ import android.os.ParcelUuid
 import com.bluetoothcontroller.app.noisecontrol.model.HeadphoneModel
 import com.bluetoothcontroller.app.noisecontrol.model.NoiseControlError
 import com.bluetoothcontroller.app.noisecontrol.model.NoiseControlMode
+import com.bluetoothcontroller.app.noisecontrol.protocol.HeadphoneEvent
 import com.bluetoothcontroller.app.noisecontrol.protocol.HeadphoneProtocolAdapter
 import com.bluetoothcontroller.app.noisecontrol.protocol.ProtocolResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class SonyProtocolAdapter : HeadphoneProtocolAdapter {
     override val protocolId: String = HeadphoneModel.PROTOCOL_SONY_MDR
@@ -37,19 +46,54 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
         val input: InputStream,
         val output: OutputStream,
         val isV2: Boolean,
+        val writeMutex: Mutex = Mutex(),
+        val events: MutableSharedFlow<NoiseControlMode> = MutableSharedFlow(extraBufferCapacity = 64),
+        val activeMonitors: AtomicInteger = AtomicInteger(0),
+        val closed: CompletableDeferred<Throwable?> = CompletableDeferred(),
         var seq: Byte = 0,
+        var readerJob: Job? = null,
         var idleJob: Job? = null
     ) {
-        fun nextSeq(): Byte {
+        @Volatile
+        var latestMode: NoiseControlMode? = null
+
+        private fun nextSeqLocked(): Byte {
             val current = seq
             seq = ((seq.toInt() + 1) and 0x01).toByte()
             return current
         }
 
-        fun isAlive(): Boolean = try {
+        suspend fun sendCommand(payload: ByteArray) {
+            writeMutex.withLock {
+                val dataType = if (isV2) SonyMdrPackets.TYPE_DATA_MDR_V2 else SonyMdrPackets.TYPE_DATA_MDR
+                val frame = SonyMdrPackets.buildFrame(dataType, nextSeqLocked(), payload)
+                withContext(Dispatchers.IO) {
+                    output.write(frame)
+                    output.flush()
+                }
+            }
+        }
+
+        suspend fun sendAck(frameSeq: Byte) {
+            writeMutex.withLock {
+                val ack = SonyMdrPackets.buildAck(frameSeq)
+                withContext(Dispatchers.IO) {
+                    output.write(ack)
+                    output.flush()
+                }
+            }
+        }
+
+        fun isAlive(): Boolean = !closed.isCompleted && try {
             socket.isConnected
         } catch (_: Throwable) {
             false
+        }
+
+        fun beginMonitoring() {
+            activeMonitors.incrementAndGet()
+            idleJob?.cancel()
+            idleJob = null
         }
 
         fun close() {
@@ -59,6 +103,9 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
                 socket.close()
             } catch (_: Throwable) {
             }
+            readerJob?.cancel()
+            readerJob = null
+            closed.complete(null)
         }
     }
 
@@ -87,20 +134,39 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
     override suspend fun queryState(
         device: BluetoothDevice,
         model: HeadphoneModel
-    ): ProtocolResult = withSession(device) { session ->
-        val payload = if (session.isV2) {
-            SonyMdrPackets.buildNcAsmGetV2()
-        } else {
-            SonyMdrPackets.buildNcAsmGetV1()
+    ): ProtocolResult {
+        val session = getOrOpenSession(device)
+            ?: return ProtocolResult.Failure(
+                error = NoiseControlError.CONNECTION_FAILED,
+                detail = "Не удалось открыть RFCOMM Sony MDR"
+            )
+
+        return try {
+            val payload = if (session.isV2) {
+                SonyMdrPackets.buildNcAsmGetV2()
+            } else {
+                SonyMdrPackets.buildNcAsmGetV1()
+            }
+            val mode = coroutineScope {
+                val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeoutOrNull(READ_TIMEOUT_MS) {
+                        session.events.firstOrNull()
+                    }
+                }
+                session.sendCommand(payload)
+                waiter.await()
+            }
+            touchSession(session)
+            ProtocolResult.Success(mode = mode ?: session.latestMode, detectedModel = model)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            invalidateSession(session)
+            ProtocolResult.Failure(
+                error = NoiseControlError.CONNECTION_FAILED,
+                detail = t.message ?: t.javaClass.simpleName
+            )
         }
-        val dataType = if (session.isV2) SonyMdrPackets.TYPE_DATA_MDR_V2 else SonyMdrPackets.TYPE_DATA_MDR
-        val frame = SonyMdrPackets.buildFrame(dataType, session.nextSeq(), payload)
-        withContext(Dispatchers.IO) {
-            session.output.write(frame)
-            session.output.flush()
-        }
-        val mode = readMode(session, READ_TIMEOUT_MS)
-        ProtocolResult.Success(mode = mode, detectedModel = model)
     }
 
     override suspend fun setMode(
@@ -114,20 +180,94 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
                 detail = "Режим ${mode.labelRu} не поддерживается для ${model.displayName}"
             )
         }
-        return withSession(device) { session ->
+        val session = getOrOpenSession(device)
+            ?: return ProtocolResult.Failure(
+                error = NoiseControlError.CONNECTION_FAILED,
+                detail = "Не удалось открыть RFCOMM Sony MDR"
+            )
+
+        return try {
             val payload = if (session.isV2) {
                 SonyMdrPackets.buildNcAsmSetV2(mode)
             } else {
                 SonyMdrPackets.buildNcAsmSetV1(mode)
             }
-            val dataType = if (session.isV2) SonyMdrPackets.TYPE_DATA_MDR_V2 else SonyMdrPackets.TYPE_DATA_MDR
-            val frame = SonyMdrPackets.buildFrame(dataType, session.nextSeq(), payload)
-            withContext(Dispatchers.IO) {
-                session.output.write(frame)
-                session.output.flush()
+            val reportedMode = coroutineScope {
+                val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeoutOrNull(READ_TIMEOUT_MS) {
+                        session.events.firstOrNull()
+                    }
+                }
+                session.sendCommand(payload)
+                waiter.await()
             }
-            val reportedMode = readMode(session, READ_TIMEOUT_MS)
+            touchSession(session)
             ProtocolResult.Success(mode = reportedMode ?: mode, detectedModel = model)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            invalidateSession(session)
+            ProtocolResult.Failure(
+                error = NoiseControlError.CONNECTION_FAILED,
+                detail = t.message ?: t.javaClass.simpleName
+            )
+        }
+    }
+
+    override suspend fun monitorDevice(
+        device: BluetoothDevice,
+        model: HeadphoneModel,
+        onConnected: () -> Unit,
+        onEvent: (HeadphoneEvent) -> Unit
+    ): ProtocolResult.Failure {
+        val session = getOrOpenSession(device)
+            ?: return ProtocolResult.Failure(
+                error = NoiseControlError.CONNECTION_FAILED,
+                detail = "Не удалось открыть RFCOMM Sony MDR"
+            )
+
+        session.beginMonitoring()
+        try {
+            onConnected()
+
+            session.latestMode?.let { initialMode ->
+                onEvent(HeadphoneEvent(address = device.address, mode = initialMode, detectedModel = model))
+            }
+
+            val cause = coroutineScope {
+                val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+                    session.events.collect { mode ->
+                        onEvent(HeadphoneEvent(address = device.address, mode = mode, detectedModel = model))
+                    }
+                }
+                try {
+                    val getPayload = if (session.isV2) {
+                        SonyMdrPackets.buildNcAsmGetV2()
+                    } else {
+                        SonyMdrPackets.buildNcAsmGetV1()
+                    }
+                    try {
+                        session.sendCommand(getPayload)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        invalidateSession(session)
+                        return@coroutineScope t
+                    }
+                    session.closed.await()
+                } finally {
+                    collector.cancel()
+                }
+            }
+
+            return ProtocolResult.Failure(
+                error = NoiseControlError.CONNECTION_FAILED,
+                detail = cause?.message ?: "Sony MDR session closed"
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            endMonitoring(session)
         }
     }
 
@@ -135,42 +275,70 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
         sessions.remove(address)?.close()
     }
 
-    @SuppressLint("MissingPermission")
-    private suspend fun withSession(
-        device: BluetoothDevice,
-        block: suspend (Session) -> ProtocolResult
-    ): ProtocolResult {
+    private suspend fun getOrOpenSession(device: BluetoothDevice): Session? {
         val address = device.address
         val mutex = mutexes.getOrPut(address) { Mutex() }
         return mutex.withLock {
             val existing = sessions[address]
-            val session = if (existing != null && existing.isAlive()) {
-                resetIdleTimer(existing)
-                existing
-            } else {
-                existing?.close()
-                sessions.remove(address)
-                val opened = openSession(device)
-                    ?: return@withLock ProtocolResult.Failure(
-                        error = NoiseControlError.CONNECTION_FAILED,
-                        detail = "Не удалось открыть RFCOMM Sony MDR"
-                    )
-                sessions[address] = opened
-                resetIdleTimer(opened)
-                opened
+            if (existing != null && existing.isAlive()) {
+                if (existing.activeMonitors.get() == 0) {
+                    resetIdleTimer(existing)
+                }
+                return@withLock existing
             }
+            existing?.close()
+            sessions.remove(address)
+            val opened = openSession(device) ?: return@withLock null
+            sessions[address] = opened
+            startReader(opened)
+            if (opened.activeMonitors.get() == 0) {
+                resetIdleTimer(opened)
+            }
+            opened
+        }
+    }
 
+    private fun startReader(session: Session) {
+        session.readerJob = scope.launch {
+            val parser = SonyMdrStreamParser()
+            val buffer = ByteArray(512)
+            var failure: Throwable? = null
             try {
-                val res = block(session)
-                resetIdleTimer(session)
-                res
+                while (true) {
+                    val count = session.input.read(buffer)
+                    if (count == -1) break
+                    if (count > 0) {
+                        val frames = parser.feed(buffer, count)
+                        for (frame in frames) {
+                            if (frame.dataType != SonyMdrPackets.TYPE_ACK) {
+                                try {
+                                    session.sendAck(frame.seq)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                }
+                                val mode = SonyMdrPackets.parseNcAsmPayload(frame.payload)
+                                if (mode != null) {
+                                    session.latestMode = mode
+                                    session.events.tryEmit(mode)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                session.close()
-                sessions.remove(address)
-                ProtocolResult.Failure(
-                    error = NoiseControlError.CONNECTION_FAILED,
-                    detail = t.message ?: t.javaClass.simpleName
-                )
+                failure = t
+            } finally {
+                sessions.remove(session.address, session)
+                session.idleJob?.cancel()
+                session.idleJob = null
+                try {
+                    session.socket.close()
+                } catch (_: Throwable) {
+                }
+                session.closed.complete(failure)
             }
         }
     }
@@ -212,6 +380,12 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
             val connected = try {
                 socket.connect()
                 true
+            } catch (ce: CancellationException) {
+                try {
+                    socket.close()
+                } catch (_: Throwable) {
+                }
+                throw ce
             } catch (_: Throwable) {
                 try {
                     socket.close()
@@ -234,50 +408,23 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
         null
     }
 
-    private suspend fun readMode(session: Session, timeoutMs: Long): NoiseControlMode? =
-        withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + timeoutMs
-            val accumulator = ByteArrayOutputStream()
-            var inFrame = false
-
-            while (System.currentTimeMillis() < deadline) {
-                try {
-                    val available = session.input.available()
-                    if (available > 0) {
-                        val b = session.input.read()
-                        if (b == -1) break
-                        val byte = b.toByte()
-                        if (byte == SonyMdrPackets.START_BYTE) {
-                            accumulator.reset()
-                            accumulator.write(b)
-                            inFrame = true
-                        } else if (inFrame) {
-                            accumulator.write(b)
-                            if (byte == SonyMdrPackets.END_BYTE) {
-                                inFrame = false
-                                val frame = SonyMdrPackets.parseFrame(accumulator.toByteArray())
-                                if (frame != null && frame.dataType != SonyMdrPackets.TYPE_ACK) {
-                                    // Acknowledge data frames from headphones
-                                    try {
-                                        val ack = SonyMdrPackets.buildAck(frame.seq)
-                                        session.output.write(ack)
-                                        session.output.flush()
-                                    } catch (_: Throwable) {
-                                    }
-                                    val mode = SonyMdrPackets.parseNcAsmPayload(frame.payload)
-                                    if (mode != null) return@withContext mode
-                                }
-                            }
-                        }
-                    } else {
-                        delay(30)
-                    }
-                } catch (_: Throwable) {
-                    break
-                }
-            }
-            null
+    private fun touchSession(session: Session) {
+        if (session.activeMonitors.get() == 0 && session.isAlive()) {
+            resetIdleTimer(session)
         }
+    }
+
+    private fun endMonitoring(session: Session) {
+        val remaining = session.activeMonitors.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0 && session.isAlive()) {
+            resetIdleTimer(session)
+        }
+    }
+
+    private fun invalidateSession(session: Session) {
+        sessions.remove(session.address, session)
+        session.close()
+    }
 
     private fun resetIdleTimer(session: Session) {
         session.idleJob?.cancel()
@@ -286,14 +433,14 @@ class SonyProtocolAdapter : HeadphoneProtocolAdapter {
             val mutex = mutexes[session.address]
             if (mutex != null) {
                 mutex.withLock {
-                    if (sessions[session.address] === session) {
+                    if (sessions[session.address] === session && session.activeMonitors.get() == 0) {
                         session.close()
-                        sessions.remove(session.address)
+                        sessions.remove(session.address, session)
                     }
                 }
-            } else {
+            } else if (session.activeMonitors.get() == 0) {
                 session.close()
-                sessions.remove(session.address)
+                sessions.remove(session.address, session)
             }
         }
     }

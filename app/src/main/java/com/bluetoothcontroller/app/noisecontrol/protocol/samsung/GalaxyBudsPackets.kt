@@ -8,6 +8,109 @@ data class GalaxyBudsFrame(
     val payload: ByteArray
 )
 
+class GalaxyBudsStreamParser {
+    private var buffer = ByteArray(256)
+    private var size = 0
+
+    fun feed(bytes: ByteArray, length: Int = bytes.size): List<GalaxyBudsFrame> {
+        val safeLen = length.coerceIn(0, bytes.size)
+        if (safeLen == 0) return emptyList()
+
+        append(bytes, safeLen)
+        val frames = mutableListOf<GalaxyBudsFrame>()
+
+        while (size > 0) {
+            val preambleIndex = indexOfPreamble()
+            if (preambleIndex == -1) {
+                size = 0
+                break
+            }
+            if (preambleIndex > 0) {
+                dropFront(preambleIndex)
+            }
+            if (size < 3) break
+
+            val header = (buffer[1].toInt() and 0xFF) or ((buffer[2].toInt() and 0xFF) shl 8)
+            val bodyLen = header and 0x03FF
+            if (bodyLen < 3 || bodyLen > MAX_BODY_LEN) {
+                dropFront(1)
+                continue
+            }
+
+            val totalLen = 4 + bodyLen
+            if (size < totalLen) break
+
+            if (buffer[totalLen - 1] == GalaxyBudsPackets.POSTAMBLE) {
+                val frame = GalaxyBudsPackets.parseFrame(buffer.copyOfRange(0, totalLen))
+                if (frame != null) {
+                    frames.add(frame)
+                    dropFront(totalLen)
+                    continue
+                }
+            }
+
+            // Resync from next byte after false preamble or corrupt frame
+            dropFront(1)
+        }
+
+        return frames
+    }
+
+    fun reset() {
+        size = 0
+    }
+
+    private fun append(bytes: ByteArray, length: Int) {
+        if (length >= MAX_BUFFER_SIZE) {
+            val start = length - MAX_BUFFER_SIZE
+            ensureCapacity(MAX_BUFFER_SIZE)
+            System.arraycopy(bytes, start, buffer, 0, MAX_BUFFER_SIZE)
+            size = MAX_BUFFER_SIZE
+            return
+        }
+
+        if (size + length > MAX_BUFFER_SIZE) {
+            val overflow = (size + length) - MAX_BUFFER_SIZE
+            dropFront(overflow)
+        }
+
+        ensureCapacity(size + length)
+        System.arraycopy(bytes, 0, buffer, size, length)
+        size += length
+    }
+
+    private fun ensureCapacity(required: Int) {
+        if (required <= buffer.size) return
+        var newCapacity = buffer.size.coerceAtLeast(256)
+        while (newCapacity < required) {
+            newCapacity *= 2
+        }
+        buffer = buffer.copyOf(minOf(newCapacity, MAX_BUFFER_SIZE))
+    }
+
+    private fun indexOfPreamble(): Int {
+        for (i in 0 until size) {
+            if (buffer[i] == GalaxyBudsPackets.PREAMBLE) return i
+        }
+        return -1
+    }
+
+    private fun dropFront(count: Int) {
+        if (count <= 0) return
+        if (count >= size) {
+            size = 0
+            return
+        }
+        System.arraycopy(buffer, count, buffer, 0, size - count)
+        size -= count
+    }
+
+    companion object {
+        private const val MAX_BODY_LEN = 1024
+        private const val MAX_BUFFER_SIZE = 8192
+    }
+}
+
 object GalaxyBudsPackets {
     val UUID_BUDS_LEGACY: UUID = UUID.fromString("00001102-0000-1000-8000-00805f9b34fd")
     val UUID_BUDS_MODERN: UUID = UUID.fromString("2e73a4ad-332d-41fc-90e2-16bef06523f2")
