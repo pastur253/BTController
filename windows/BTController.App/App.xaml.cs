@@ -19,6 +19,11 @@ public static class CrashLogger
             Directory.CreateDirectory(logDir);
             string logFile = Path.Combine(logDir, "crash.log");
 
+            if (File.Exists(logFile) && new FileInfo(logFile).Length > 1_048_576)
+            {
+                File.Move(logFile, logFile + ".old", overwrite: true);
+            }
+
             string message = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{source}] {ex?.GetType().FullName}: {ex?.Message}\r\nStack Trace:\r\n{ex?.StackTrace}\r\n";
             if (ex?.InnerException != null)
             {

@@ -22,9 +22,11 @@ class UpdateChecker(private val context: Context) {
         forceCheck: Boolean = false
     ): CheckResult = withContext(Dispatchers.IO) {
         val currentVersion = getCurrentVersionName()
+        val safeOwner = if (SAFE_REPO_SEGMENT.matches(owner)) owner else UpdatePreferences.DEFAULT_OWNER
+        val safeRepo = if (SAFE_REPO_SEGMENT.matches(repo)) repo else UpdatePreferences.DEFAULT_REPO
 
         try {
-            val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
+            val apiUrl = "https://api.github.com/repos/$safeOwner/$safeRepo/releases/latest"
             val url = URL(apiUrl)
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -36,7 +38,7 @@ class UpdateChecker(private val context: Context) {
 
             val responseCode = connection.responseCode
             if (responseCode == HttpURLConnection.HTTP_NOT_FOUND) {
-                return@withContext CheckResult.NoReleaseFound("Релизы в репозитории $owner/$repo не найдены")
+                return@withContext CheckResult.NoReleaseFound("Релизы в репозитории $safeOwner/$safeRepo не найдены")
             }
 
             if (responseCode != HttpURLConnection.HTTP_OK) {
@@ -53,7 +55,13 @@ class UpdateChecker(private val context: Context) {
             val releaseTitle = json.optString("name", tagName).ifBlank { tagName }
             val releaseNotes = json.optString("body", "").trim()
             val publishedAt = json.optString("published_at", "")
-            val htmlUrl = json.optString("html_url", "https://github.com/$owner/$repo/releases")
+            val defaultReleasesUrl = "https://github.com/$safeOwner/$safeRepo/releases"
+            val rawHtmlUrl = json.optString("html_url", defaultReleasesUrl)
+            val htmlUrl = if (isTrustedGitHubUrl(rawHtmlUrl, requireGitHubHostOnly = true)) {
+                rawHtmlUrl
+            } else {
+                defaultReleasesUrl
+            }
 
             // Parse assets to find APK
             val assetsArray = json.optJSONArray("assets")
@@ -70,7 +78,8 @@ class UpdateChecker(private val context: Context) {
             for (i in 0 until assetsArray.length()) {
                 val asset = assetsArray.getJSONObject(i)
                 val assetName = asset.optString("name", "").lowercase()
-                if (assetName.endsWith(".apk")) {
+                val candidateUrl = asset.optString("browser_download_url", "")
+                if (assetName.endsWith(".apk") && isTrustedGitHubUrl(candidateUrl)) {
                     var score = 1
                     if (assetName.contains("release")) score += 2
                     if (!assetName.contains("debug")) score += 1
@@ -91,6 +100,7 @@ class UpdateChecker(private val context: Context) {
             val downloadUrl = selectedAsset.getString("browser_download_url")
             val apkName = selectedAsset.optString("name", "BTController-$tagName.apk")
             val apkSize = selectedAsset.optLong("size", 0L)
+            val sha256Digest = parseSha256Digest(selectedAsset.optString("digest", ""))
 
             val cleanRemoteVersion = cleanVersion(tagName)
             val cleanCurrentVersion = cleanVersion(currentVersion)
@@ -108,7 +118,8 @@ class UpdateChecker(private val context: Context) {
                 downloadUrl = downloadUrl,
                 apkFileName = apkName,
                 apkSize = apkSize,
-                htmlUrl = htmlUrl
+                htmlUrl = htmlUrl,
+                sha256Digest = sha256Digest
             )
 
             if (!isNewer) {
@@ -146,6 +157,29 @@ class UpdateChecker(private val context: Context) {
 
     companion object {
         private const val TAG = "UpdateChecker"
+        private val SAFE_REPO_SEGMENT = Regex("^[A-Za-z0-9._-]+$")
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+        fun isTrustedGitHubUrl(rawUrl: String, requireGitHubHostOnly: Boolean = false): Boolean {
+            return try {
+                val url = URL(rawUrl)
+                if (!url.protocol.equals("https", ignoreCase = true)) return false
+                val host = url.host.lowercase()
+                if (requireGitHubHostOnly) {
+                    host == "github.com"
+                } else {
+                    host == "github.com" || host.endsWith(".githubusercontent.com")
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun parseSha256Digest(raw: String): String? {
+            if (!raw.startsWith("sha256:", ignoreCase = true)) return null
+            val hex = raw.substring("sha256:".length).trim().lowercase()
+            return if (SHA256_HEX_REGEX.matches(hex)) hex else null
+        }
 
         fun cleanVersion(raw: String): String {
             return raw.trim()

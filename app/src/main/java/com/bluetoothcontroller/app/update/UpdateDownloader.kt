@@ -1,16 +1,19 @@
 package com.bluetoothcontroller.app.update
 
 import android.content.Context
-import android.os.Environment
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 class UpdateDownloader(private val context: Context) {
 
@@ -24,26 +27,34 @@ class UpdateDownloader(private val context: Context) {
         releaseInfo: ReleaseInfo,
         onProgress: (Progress) -> Unit
     ): DownloadResult = withContext(Dispatchers.IO) {
-        val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.cacheDir, "updates").apply { mkdirs() }
-
+        val targetDir = File(context.cacheDir, "updates")
         if (!targetDir.exists()) {
             targetDir.mkdirs()
         }
 
+        if (!UpdateChecker.isTrustedGitHubUrl(releaseInfo.downloadUrl)) {
+            return@withContext DownloadResult.Error("Недопустимый адрес загрузки обновления")
+        }
+
         // Clean name (prevent path traversal from remote asset name)
         val rawName = File(releaseInfo.apkFileName).name
-        val safeFileName = rawName.ifBlank {
+        val safeFileName = if (rawName.isNotBlank() && rawName.endsWith(".apk", ignoreCase = true)) {
+            rawName
+        } else {
             "BTController-${releaseInfo.versionName}.apk"
         }
         val targetFile = File(targetDir, safeFileName)
         val tempFile = File(targetDir, "$safeFileName.download")
 
-        // If complete file already exists with matching size, reuse it!
-        if (targetFile.exists() && releaseInfo.apkSize > 0 && targetFile.length() == releaseInfo.apkSize) {
-            Log.d(TAG, "File already downloaded: ${targetFile.absolutePath}")
-            onProgress(Progress(releaseInfo.apkSize, releaseInfo.apkSize, 1.0f))
-            return@withContext DownloadResult.Success(targetFile)
+        // Reuse cached file only if integrity and signing certificate match
+        if (targetFile.exists()) {
+            if (verifyApkFile(targetFile, releaseInfo)) {
+                Log.d(TAG, "Verified cached APK reused: ${targetFile.absolutePath}")
+                onProgress(Progress(targetFile.length(), targetFile.length(), 1.0f))
+                return@withContext DownloadResult.Success(targetFile)
+            } else {
+                targetFile.delete()
+            }
         }
 
         var connection: HttpURLConnection? = null
@@ -82,7 +93,7 @@ class UpdateDownloader(private val context: Context) {
                     if (newUrl.isNullOrEmpty()) {
                         throw IllegalStateException("Редирект без заголовка Location")
                     }
-                    currentUrl = newUrl
+                    currentUrl = URL(url, newUrl).toString()
                     redirectsCount++
                 } else if (status == HttpURLConnection.HTTP_OK) {
                     finalConnection = conn
@@ -129,6 +140,11 @@ class UpdateDownloader(private val context: Context) {
             outputStream.close()
             outputStream = null
 
+            if (!verifyApkFile(tempFile, releaseInfo)) {
+                tempFile.delete()
+                return@withContext DownloadResult.Error("Проверка подписи или целостности APK не пройдена")
+            }
+
             // Rename temp to target
             if (targetFile.exists()) {
                 targetFile.delete()
@@ -138,7 +154,17 @@ class UpdateDownloader(private val context: Context) {
                 tempFile.delete()
             }
 
-            Log.d(TAG, "Download finished successfully: ${targetFile.absolutePath}")
+            // Remove stale APK/download files from cache directory
+            targetDir.listFiles()?.forEach { file ->
+                if (file.absolutePath != targetFile.absolutePath &&
+                    (file.name.endsWith(".apk", ignoreCase = true) ||
+                     file.name.endsWith(".download", ignoreCase = true))
+                ) {
+                    file.delete()
+                }
+            }
+
+            Log.d(TAG, "Download finished and verified successfully: ${targetFile.absolutePath}")
             DownloadResult.Success(targetFile)
         } catch (e: Exception) {
             Log.e(TAG, "Download error", e)
@@ -155,6 +181,115 @@ class UpdateDownloader(private val context: Context) {
                 connection?.disconnect()
             } catch (_: Exception) {}
         }
+    }
+
+    private fun verifyApkFile(file: File, releaseInfo: ReleaseInfo): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        if (releaseInfo.apkSize > 0L && file.length() != releaseInfo.apkSize) {
+            Log.w(TAG, "APK size mismatch: actual=${file.length()}, expected=${releaseInfo.apkSize}")
+            return false
+        }
+
+        val expectedSha256 = releaseInfo.sha256Digest
+        if (!expectedSha256.isNullOrBlank()) {
+            val actualSha256 = computeSha256Hex(file)
+            if (actualSha256 == null ||
+                !MessageDigest.isEqual(
+                    actualSha256.toByteArray(Charsets.US_ASCII),
+                    expectedSha256.lowercase().toByteArray(Charsets.US_ASCII)
+                )
+            ) {
+                Log.w(TAG, "APK SHA-256 mismatch")
+                return false
+            }
+        }
+
+        return verifyApkSignature(file)
+    }
+
+    private fun computeSha256Hex(file: File): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(8 * 1024)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to compute SHA-256", e)
+            null
+        }
+    }
+
+    private fun verifyApkSignature(apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            } ?: return false
+
+            if (archiveInfo.packageName != context.packageName) {
+                Log.w(TAG, "APK package name mismatch: ${archiveInfo.packageName}")
+                return false
+            }
+
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+
+            val archiveDigests = getSignerDigests(archiveInfo)
+            val installedDigests = getSignerDigests(installedInfo)
+            val matches = archiveDigests.isNotEmpty() &&
+                installedDigests.isNotEmpty() &&
+                archiveDigests.any { installedDigests.contains(it) }
+            if (!matches) {
+                Log.w(TAG, "APK signing certificate mismatch")
+            }
+            matches
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to verify APK signature", e)
+            false
+        }
+    }
+
+    private fun getSignerDigests(packageInfo: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = packageInfo.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     sealed interface DownloadResult {

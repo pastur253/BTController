@@ -318,6 +318,10 @@ public class BluetoothWidgetProvider : IWidgetProvider, IWidgetProvider2
                 "BTController");
             Directory.CreateDirectory(logDir);
             string logFile = Path.Combine(logDir, "widget.log");
+            if (File.Exists(logFile) && new FileInfo(logFile).Length > 1_048_576)
+            {
+                File.Move(logFile, logFile + ".old", overwrite: true);
+            }
             File.AppendAllText(logFile, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{source}] {ex.GetType().FullName}: {ex.Message}\r\n{ex.StackTrace}\r\n");
         }
         catch

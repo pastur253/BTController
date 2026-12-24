@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import com.bluetoothcontroller.app.data.WidgetPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,10 +31,6 @@ class BluetoothConnectionReceiver : BroadcastReceiver() {
             }
             BluetoothDevice.ACTION_NAME_CHANGED,
             "android.bluetooth.device.action.ALIAS_CHANGED" -> {
-                val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)
-                if (!address.isNullOrBlank() && !extraName.isNullOrBlank()) {
-                    WidgetPreferences(context).saveDeviceName(address, extraName)
-                }
                 btController.refreshDevices()
             }
             BluetoothDevice.ACTION_BOND_STATE_CHANGED,

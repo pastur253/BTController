@@ -11,6 +11,8 @@ public partial class SettingsViewModel : ObservableObject
 {
     private string? _downloadUrl;
     private string? _assetFileName;
+    private string? _expectedSha256;
+    private long _assetSize;
 
     [ObservableProperty]
     public partial string AppVersion { get; set; } = $"v{App.UpdateService.GetCurrentVersion()} (Windows 11 WinUI 3)";
@@ -115,6 +117,8 @@ public partial class SettingsViewModel : ObservableObject
             LatestVersion = result.LatestVersion;
             _downloadUrl = result.DownloadUrl;
             _assetFileName = result.AssetFileName;
+            _expectedSha256 = result.Sha256Digest;
+            _assetSize = result.AssetSize;
             IsUpdateAvailable = !string.IsNullOrWhiteSpace(_downloadUrl);
             UpdateStatus = IsUpdateAvailable
                 ? $"Доступна новая версия v{result.LatestVersion} (текущая: v{result.CurrentVersion})."
@@ -148,7 +152,9 @@ public partial class SettingsViewModel : ObservableObject
             string installerPath = await App.UpdateService.DownloadInstallerAsync(
                 _downloadUrl,
                 _assetFileName ?? "BTController-Setup.exe",
-                progress);
+                progress,
+                expectedSha256: _expectedSha256,
+                expectedSize: _assetSize);
 
             UpdateStatus = "Запуск установщика...";
             App.UpdateService.LaunchInstaller(installerPath);
